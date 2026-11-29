@@ -121,8 +121,11 @@ jobs:
         if: env.PUBBLICA == 'true'
         run: python archivio.py pubblica
 
+      # GitHub spegne gli orari pianificati dopo 60 giorni senza attività nel repository.
+      # Vale per ogni raccolta pubblicata (anche quelle avviate da cron-job.org), non solo
+      # per quelle partite da un orario di GitHub: da metà novembre lo sono quasi tutte.
       - name: Tieni attiva la pianificazione (il primo del mese)
-        if: github.event_name == 'schedule'
+        if: env.PUBBLICA == 'true'
         run: |
           if [ "$(date +%d)" = "01" ]; then
             date -u +"%Y-%m-%d %H:%M UTC" > .github/ultima_raccolta.txt
