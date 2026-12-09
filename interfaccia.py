@@ -18,6 +18,7 @@ from pathlib import Path
 import altair as alt
 import pandas as pd
 import streamlit as st
+from streamlit_searchbox import st_searchbox
 
 import analisi as an
 from ct_collector import NO_FINISH_CATEGORIES
@@ -80,6 +81,45 @@ def sealed_cond(alias="b"):
 def scryfall_data():
     with blocco():
         return an.scryfall_date(connessione())
+
+
+@st.cache_data(show_spinner="Preparo l'elenco dei nomi...", max_entries=4)
+def nomi_ricerca(tipo, _versione_db):
+    """Elenco per la casella di ricerca: (etichette in ordine, etichetta -> nome inglese).
+    Carte singole: ordinate per popolarità in Commander (le più giocate prima), ciascuna
+    seguita dai suoi nomi italiani, se ci sono. _versione_db: rifà l'elenco dopo un aggiornamento."""
+    if tipo != "Carte singole":
+        cond, params = sealed_cond()
+        with blocco():
+            nomi = [r[0] for r in connessione().execute(
+                f"SELECT DISTINCT b.name FROM blueprints b WHERE {cond} ORDER BY b.name", params)]
+        return nomi, {n: n for n in nomi}
+    cond, params = single_cond()
+    with blocco():
+        con = connessione()
+        sdate = an.scryfall_date(con)
+        nomi = [r[0] for r in con.execute(
+            f"""SELECT b.name, MIN(s.edhrec_rank) AS rk FROM blueprints b
+                LEFT JOIN scryfall_daily s ON s.scryfall_id = b.scryfall_id AND s.date = ?
+                WHERE {cond} GROUP BY b.name ORDER BY rk IS NULL, rk, b.name""",
+            [sdate, *params])]
+        try:
+            italiani = con.execute("SELECT name, name_it FROM nomi_it ORDER BY name_it").fetchall()
+        except sqlite3.OperationalError:   # database di prima dei nomi italiani
+            italiani = []
+    per_nome = {}
+    for en, it in italiani:
+        per_nome.setdefault(en, []).append(it)
+    opzioni, mappa = [], {}
+    for en in nomi:
+        opzioni.append(en)
+        mappa[en] = en
+        for it in per_nome.get(en, []):
+            etichetta = f"{it} · {en}"
+            if etichetta not in mappa:
+                opzioni.append(etichetta)
+                mappa[etichetta] = en
+    return opzioni, mappa
 
 
 def ultima_data():
@@ -219,25 +259,61 @@ def pagina_panoramica():
         "copie": "Copie", "id": st.column_config.NumberColumn("id", format="%d")})
 
 
+@st.fragment
+def casella_ricerca(tipo, cerca, salvate):
+    """Casella con suggerimenti. Mentre si scrive si ricarica solo lei (non i grafici della
+    carta già aperta); quando si sceglie un nome si ricarica tutta la pagina."""
+    scelta = st_searchbox(
+        cerca, key=f"ricerca_{tipo}", default=salvate.get(tipo), rerun_scope="fragment",
+        label="Carta" if tipo == "Carte singole" else "Prodotto sigillato",
+        placeholder=("Scrivi qualche lettera, in inglese o in italiano (es. rhys, fulmine)"
+                     if tipo == "Carte singole" else "Scrivi qualche lettera (es. draft booster)"),
+        help="I suggerimenti compaiono mentre scrivi; per le carte, le più giocate in "
+             "Commander sono più in alto.")
+    if scelta and scelta != salvate.get(tipo):
+        salvate[tipo] = scelta
+        st.rerun(scope="app")
+
+
 def pagina_carta():
     st.title("Carta")
     c1, c2 = st.columns([3, 2])
-    nome = c1.text_input("Nome della carta (in inglese, anche solo una parte)",
-                         value=st.session_state.get("ultima_ricerca", ""),
-                         placeholder="es. Sheoldred")
     tipo = c2.radio("Cerca tra", ["Carte singole", "Prodotti sigillati"], horizontal=True)
-    if not nome.strip():
-        st.info("Scrivi il nome di una carta o di un prodotto sigillato per vederne lo storico.")
+    opzioni, mappa = nomi_ricerca(tipo, DB_PATH.stat().st_mtime)
+    indice = [(o.lower(), o) for o in opzioni]   # già in ordine di popolarità
+
+    def cerca(testo):
+        """Suggerimenti mentre si scrive: prima i nomi che iniziano con il testo, poi quelli che
+        lo contengono, ciascun gruppo in ordine di popolarità. Il filtro gira qui in Python:
+        al browser arrivano solo 25 nomi, non tutti i 60.000 (con tutti era troppo lento)."""
+        t = (testo or "").strip().lower()
+        if len(t) < 2:
+            return []
+        inizio = [o for low, o in indice if low.startswith(t)
+                  or (" · " in low and low.split(" · ", 1)[1].startswith(t))]
+        if len(inizio) < 25:
+            visti = set(inizio)
+            inizio += [o for low, o in indice if t in low and o not in visti][:25 - len(inizio)]
+        return inizio[:25]
+
+    salvate = st.session_state.setdefault("ultime_ricerche", {})
+    with c1:
+        casella_ricerca(tipo, cerca, salvate)
+    etichetta = salvate.get(tipo)   # resta anche cambiando pagina
+    if not etichetta or etichetta not in mappa:
+        st.info("Scegli una carta o un prodotto sigillato per vederne lo storico.")
         return
-    st.session_state["ultima_ricerca"] = nome
+    nome = mappa[etichetta]
     cond, params = single_cond() if tipo == "Carte singole" else sealed_cond()
     stampe = q(f"""SELECT b.id, b.name, COALESCE(b.version, '') AS version,
                           UPPER(COALESCE(e.code, '')) AS code, COALESCE(e.name, '') AS espansione,
                           k.name AS categoria
                    FROM blueprints b LEFT JOIN expansions e ON e.id=b.expansion_id
                    LEFT JOIN categories k ON k.id=b.category_id
-                   WHERE b.name LIKE ? AND {cond} ORDER BY b.name, e.name LIMIT 300""",
-               [f"%{nome.strip()}%", *params])
+                   LEFT JOIN daily_stats d ON d.blueprint_id=b.id AND d.date=? AND d.foil IN (0, 2)
+                   WHERE b.name = ? AND {cond}
+                   ORDER BY COALESCE(d.total_qty, 0) DESC, e.name LIMIT 300""",
+               [ultima_data(), nome, *params])   # prima le stampe con più copie in vendita
     if stampe.empty:
         st.warning("Nessuna stampa trovata con quel nome.")
         return

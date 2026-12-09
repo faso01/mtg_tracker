@@ -124,11 +124,19 @@ con quattro pagine.
 
 - **Panoramica**: numeri dell'ultima raccolta, fasce di prezzo, carte più care
 - **Carta**: cerchi una carta o un sigillato e vedi i grafici di prezzo (CardTrader e riferimento
-  Cardmarket), vendite stimate, copie disponibili e popolarità EDHREC nel tempo
+  Cardmarket), vendite stimate, copie disponibili e popolarità EDHREC nel tempo. La casella
+  suggerisce i nomi mentre scrivi, anche in italiano (es. "fulmine" → Lightning Bolt), con le
+  carte più giocate in Commander più in alto; come prima stampa propone quella con più copie
+  in vendita
 - **Movimenti**: classifica delle vendite stimate con filtri (periodo, prezzo, carte o sigillati, foil)
 - **Anomalie**: i prezzi esclusi, ordinabili anche dai più vicini alla soglia per cercare falsi allarmi
 
 Il pulsante **Aggiorna i dati** nella barra a sinistra fa lo stesso di `python archivio.py aggiorna`.
+
+I nomi italiani arrivano da Scryfall una volta a settimana (flusso `nomi_italiani.yml` su GitHub,
+script `nomi_italiani.py`, ~5 minuti) nel file `nomi_it.csv.gz` della release `stato`, che
+l'aggiornamento scarica con il resto. Dopo `git pull` serve una volta
+`python -m pip install -r requirements.txt` per la libreria della casella di ricerca.
 L'interfaccia gira solo sul tuo PC (indirizzo `http://localhost:8501`); per chiuderla si chiude la
 finestra nera che si è aperta con il doppio clic.
 

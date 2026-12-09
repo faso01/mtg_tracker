@@ -180,6 +180,7 @@ def main():
     test_blocco_403()
     test_secondo_giro()
     test_orario_riserva()
+    test_nomi_italiani()
 
     print("\nTUTTI I TEST SUPERATI")
 
@@ -480,6 +481,31 @@ def test_orario_riserva():
     manual = SimpleNamespace(repo="x", non_prima_delle=None)
     assert archivio.cmd_oggi_pubblicato(manual, datetime(2026, 11, 24, 1, 52)) is False
     print("Orari di riserva solo dalle 10: ok")
+
+
+def test_nomi_italiani():
+    import csv, gzip, os, tempfile
+    import archivio
+    import nomi_italiani as ni
+    cards = [{"name": "Rhystic Study", "printed_name": "Studio Ristico"},
+             {"name": "Delver // Aberration", "card_faces": [{"printed_name": "A"}, {"printed_name": "B"}]},
+             {"name": "Mox", "printed_name": "Mox"}]
+    pages = iter([{"data": cards[:2], "has_more": True, "next_page": "p2"},
+                  {"data": cards[2:], "has_more": False}])
+    got = [c for page in ni.pagine(get=lambda u, params=None: next(pages), sleep=lambda s: None)
+           for c in page]
+    pairs = ni.coppie(got)
+    assert pairs == {("Rhystic Study", "Studio Ristico"), ("Delver // Aberration", "A // B")}, pairs
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "nomi_it.csv.gz")
+        ni.salva(pairs, path)
+        con = sqlite3.connect(":memory:")
+        archivio.import_names(con, path)
+        assert con.execute("SELECT name_it FROM nomi_it WHERE name='Rhystic Study'"
+                           ).fetchone() == ("Studio Ristico",)
+        archivio.import_names(con, os.path.join(tmp, "manca.csv.gz"))   # senza file: vuota
+        assert con.execute("SELECT COUNT(*) FROM nomi_it").fetchone()[0] == 0
+    print("Nomi italiani: ok")
 
 if __name__ == "__main__":
     main()

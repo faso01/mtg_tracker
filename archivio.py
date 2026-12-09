@@ -40,6 +40,7 @@ STATE_TAG = "stato"
 STATE_FILE = "stato.db.gz"          # per la raccolta: comprende la fotografia delle inserzioni
 CATALOG_FILE = "catalogo.db.gz"     # per il PC: come lo stato ma senza la fotografia, molto più leggero
 HISTORY_TABLES = ("daily_stats", "scryfall_daily")   # tabelle dello storico, un file per giorno
+NAMES_FILE = "nomi_it.csv.gz"       # nomi italiani delle carte (nomi_italiani.py, settimanale)
 
 
 def log(msg):
@@ -128,6 +129,18 @@ def import_file(con, table, path):
         rows = ([None if row[i] == "" else row[i] for i in idx] for row in r)
         con.executemany(sql, rows)
     return path
+
+
+def import_names(con, path):
+    """Nomi italiani per la ricerca nell'interfaccia (tabella nomi_it). Senza file: tabella vuota."""
+    con.execute("CREATE TABLE IF NOT EXISTS nomi_it (name TEXT, name_it TEXT)")
+    con.execute("DELETE FROM nomi_it")
+    if Path(path).exists():
+        with gzip.open(path, "rt", encoding="utf-8", newline="") as fh:
+            r = csv.reader(fh)
+            next(r, None)
+            con.executemany("INSERT INTO nomi_it VALUES (?, ?)",
+                            (row[:2] for row in r if len(row) >= 2))
 
 
 def make_state(db_path, out_path, drop_tables=()):
@@ -247,9 +260,12 @@ def cmd_aggiorna(args):
     tags = list_tags(args.repo)
     if STATE_TAG not in tags:
         raise SystemExit("Nel repository dei dati non c'è ancora nessuno stato.")
-    base = CATALOG_FILE if CATALOG_FILE in list_assets(args.repo, STATE_TAG) else STATE_FILE
+    state_assets = list_assets(args.repo, STATE_TAG)
+    base = CATALOG_FILE if CATALOG_FILE in state_assets else STATE_FILE
     log(f"Scarico {base}")
     download(args.repo, STATE_TAG, data_dir, pattern=base, clobber=True)
+    if NAMES_FILE in state_assets:
+        download(args.repo, STATE_TAG, data_dir, pattern=NAMES_FILE, clobber=True)
     for tag in sorted(t for t in tags if t.startswith("storico-")):
         log(f"Scarico i file nuovi di {tag}")
         download(args.repo, tag, data_dir / tag)
@@ -270,6 +286,7 @@ def cmd_aggiorna(args):
         for path in sorted(data_dir.glob(f"storico-*/{table}_*.csv.gz")):
             import_file(con, table, path)
             n += 1
+    import_names(con, data_dir / NAMES_FILE)
     # indici per interrogazioni veloci anche con mesi di storico
     if has_table(con, "daily_stats"):
         con.execute("CREATE INDEX IF NOT EXISTS idx_ds_date ON daily_stats(date, foil)")
