@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -56,13 +57,25 @@ def connessione():
     return con
 
 
+@contextmanager
+def fermata_silenziosa():
+    """Una query interrotta da "Aggiorna i dati" (vedi aggiorna_dati) chiude in silenzio
+    l'esecuzione della pagina che stava caricando, invece di scrivere un errore nella finestra."""
+    try:
+        yield
+    except Exception as e:
+        if "interrupted" in str(e):
+            st.stop()
+        raise
+
+
 def q(sql, params=()):
-    with blocco():
+    with blocco(), fermata_silenziosa():
         return pd.read_sql_query(sql, connessione(), params=list(params))
 
 
 def uno(sql, params=()):
-    with blocco():
+    with blocco(), fermata_silenziosa():
         return connessione().execute(sql, list(params)).fetchone()
 
 
@@ -79,7 +92,7 @@ def sealed_cond(alias="b"):
 
 
 def scryfall_data():
-    with blocco():
+    with blocco(), fermata_silenziosa():
         return an.scryfall_date(connessione())
 
 
@@ -90,12 +103,12 @@ def nomi_ricerca(tipo, _versione_db):
     seguita dai suoi nomi italiani, se ci sono. _versione_db: rifà l'elenco dopo un aggiornamento."""
     if tipo != "Carte singole":
         cond, params = sealed_cond()
-        with blocco():
+        with blocco(), fermata_silenziosa():
             nomi = [r[0] for r in connessione().execute(
                 f"SELECT DISTINCT b.name FROM blueprints b WHERE {cond} ORDER BY b.name", params)]
         return nomi, {n: n for n in nomi}
     cond, params = single_cond()
-    with blocco():
+    with blocco(), fermata_silenziosa():
         con = connessione()
         sdate = an.scryfall_date(con)
         nomi = [r[0] for r in con.execute(
@@ -180,7 +193,7 @@ def barra_laterale():
 
 def pagina_panoramica():
     last = ultima_data()
-    with blocco():
+    with blocco(), fermata_silenziosa():
         sdate = an.scryfall_date(connessione())
     st.title("Panoramica")
     st.caption(f"Raccolta del {last}. Prezzi di riferimento Cardmarket (Scryfall) del {sdate or '-'}.")
@@ -513,7 +526,7 @@ def pagina_anomalie():
     st.title("Anomalie")
     st.caption("Prezzi CardTrader molto sopra il riferimento Cardmarket, esclusi da panoramica "
                "e movimenti. Servono a controllare che il filtro non scarti carte vere.")
-    with blocco():
+    with blocco(), fermata_silenziosa():
         sdate = an.scryfall_date(connessione())
     last = ultima_data()
     if not sdate:
