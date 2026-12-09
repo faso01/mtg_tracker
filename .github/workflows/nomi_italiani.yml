@@ -1,0 +1,31 @@
+name: Nomi italiani
+
+# Una volta a settimana: scarica da Scryfall i nomi italiani delle carte (per la ricerca
+# nell'interfaccia) e li carica nella release "stato" del repository dei dati.
+# Separato dalla raccolta giornaliera: non ne allunga la durata.
+
+on:
+  schedule:
+    - cron: "37 14 * * 0"    # domenica pomeriggio (ora UTC); l'orario esatto non conta
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nomi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DATI_REPO: ${{ vars.DATI_REPO || 'faso01/mtg_tracker_dati' }}
+      GH_TOKEN: ${{ secrets.DATI_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Installa le dipendenze
+        run: pip install requests
+      - name: Scarica e pubblica i nomi italiani
+        run: python nomi_italiani.py --pubblica
