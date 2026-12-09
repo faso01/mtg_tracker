@@ -11,6 +11,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -33,6 +34,14 @@ st.set_page_config(page_title="MTG Tracker", page_icon="🃏", layout="wide")
 # ------------------------------------------------------------------ dati
 
 @st.cache_resource
+def blocco():
+    """Un solo uso alla volta del database. Chiudere la connessione mentre un'altra
+    esecuzione della pagina sta facendo una query fa cadere tutto il server
+    ("Connection error" nel browser): l'aggiornamento prima ferma la query, poi chiude."""
+    return threading.RLock()
+
+
+@st.cache_resource
 def connessione():
     con = sqlite3.connect(DB_PATH, check_same_thread=False)
     con.executescript(an.SCRYFALL_SCHEMA)
@@ -47,11 +56,13 @@ def connessione():
 
 
 def q(sql, params=()):
-    return pd.read_sql_query(sql, connessione(), params=list(params))
+    with blocco():
+        return pd.read_sql_query(sql, connessione(), params=list(params))
 
 
 def uno(sql, params=()):
-    return connessione().execute(sql, list(params)).fetchone()
+    with blocco():
+        return connessione().execute(sql, list(params)).fetchone()
 
 
 def single_cond(alias="b"):
@@ -64,6 +75,11 @@ def sealed_cond(alias="b"):
     marks = ",".join("?" * len(an.SEALED))
     return (f"{alias}.category_id IN (SELECT id FROM categories WHERE name IN ({marks}))",
             list(an.SEALED))
+
+
+def scryfall_data():
+    with blocco():
+        return an.scryfall_date(connessione())
 
 
 def ultima_data():
@@ -88,13 +104,13 @@ def numero(v):
 def aggiorna_dati():
     with st.spinner("Scarico i dati da GitHub e ricostruisco il database... "
                     "la prima volta può richiedere qualche minuto."):
-        try:                         # Windows non sostituisce un file aperto: prima si chiude
-            connessione().close()
-        except Exception:
-            pass
-        connessione.clear()
-        res = subprocess.run([sys.executable, str(SCRIPT_DIR / "archivio.py"), "aggiorna"],
-                             cwd=SCRIPT_DIR, capture_output=True, text=True)
+        con = connessione()
+        con.interrupt()              # ferma una query ancora in corso (pagina che si carica)
+        with blocco():               # aspetta che la rilasci, poi chiude: Windows non
+            con.close()              # sostituisce un file aperto
+            connessione.clear()
+            res = subprocess.run([sys.executable, str(SCRIPT_DIR / "archivio.py"), "aggiorna"],
+                                 cwd=SCRIPT_DIR, capture_output=True, text=True)
     st.session_state["esito_aggiornamento"] = (res.returncode, res.stdout + res.stderr)
 
 
@@ -124,7 +140,8 @@ def barra_laterale():
 
 def pagina_panoramica():
     last = ultima_data()
-    sdate = an.scryfall_date(connessione())
+    with blocco():
+        sdate = an.scryfall_date(connessione())
     st.title("Panoramica")
     st.caption(f"Raccolta del {last}. Prezzi di riferimento Cardmarket (Scryfall) del {sdate or '-'}.")
 
@@ -396,7 +413,7 @@ def pagina_movimenti():
         WHERE {prezzo.format(a='s1')} >= ? AND {cond}
               AND NOT {an.anomalo_expr(an.DEFAULT_SOGLIA, d='s1')}
         ORDER BY p.vendute DESC, p.uscite DESC LIMIT 500""",
-        [*finiture, f"-{giorni - 1} days", an.scryfall_date(connessione()), min_prezzo,
+        [*finiture, f"-{giorni - 1} days", scryfall_data(), min_prezzo,
          *params])
     if df.empty:
         st.info("Nessun movimento con questi filtri.")
@@ -420,7 +437,8 @@ def pagina_anomalie():
     st.title("Anomalie")
     st.caption("Prezzi CardTrader molto sopra il riferimento Cardmarket, esclusi da panoramica "
                "e movimenti. Servono a controllare che il filtro non scarti carte vere.")
-    sdate = an.scryfall_date(connessione())
+    with blocco():
+        sdate = an.scryfall_date(connessione())
     last = ultima_data()
     if not sdate:
         st.warning("Mancano i prezzi di riferimento Scryfall nel database.")
